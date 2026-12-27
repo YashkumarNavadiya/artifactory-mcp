@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+logger = logging.getLogger("artifactory_mcp")
+
+
+def _tool(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    return {"name": name, "description": description, "inputSchema": schema}
+
+
+TOOLS: list[dict[str, Any]] = [
+    _tool("artifactory_status", "Check JFrog Artifactory ping and version", {}),
+    _tool(
+        "artifactory_repo",
+        "Inspect repos & builds: list_repos, repo_info, storage_info, list_builds, build_info",
+        {
+            "action": {"type": "string", "enum": ["list_repos", "repo_info", "storage_info", "list_builds", "build_info"]},
+            "params": {"type": "object", "default": {}},
+        },
+        ["action"],
+    ),
+    _tool(
+        "artifactory_search",
+        "Search artifacts: aql, gavc, pattern, property, artifact_stats",
+        {
+            "action": {"type": "string", "enum": ["aql", "gavc", "pattern", "property", "artifact_stats"]},
+            "params": {"type": "object", "default": {}},
+        },
+        ["action"],
+    ),
+    _tool(
+        "artifactory_batch",
+        "Execute multiple artifactory_repo or artifactory_search steps in one MCP call",
+        {"steps": {"type": "array", "items": {"type": "object"}}},
+        ["steps"],
+    ),
+]
+
+
+def _get_config() -> tuple[str, dict[str, str], ssl.SSLContext]:
+    base_url = os.environ.get("ARTIFACTORY_URL", "").strip().rstrip("/")
+    if not (base_url.startswith("https://") or base_url.startswith("http://")):
+        raise ValueError("ARTIFACTORY_URL must be set and start with https:// or http://")
+    token = os.environ.get("ARTIFACTORY_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("ARTIFACTORY_TOKEN must be set")
+    headers = {"Accept": "application/json", "Authorization": f"Bearer {token}"}
+    verify = os.environ.get("ARTIFACTORY_VERIFY_SSL", "true").strip().lower() not in ("0", "false", "no")
+    ctx = ssl.create_default_context()
+    if not verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return base_url, headers, ctx
+
+
+def _art_request(path: str, method: str = "GET", raw_body: str | None = None, content_type: str = "application/json") -> Any:
+    base_url, headers, ctx = _get_config()
+    hdrs = dict(headers)
+    data = None
+    if raw_body is not None:
+        hdrs["Content-Type"] = content_type
+        data = raw_body.encode("utf-8")
+    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=hdrs, method=method)  # nosec B310 - validated http/https scheme
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:  # nosec B310
+            text = resp.read().decode("utf-8")
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                return {"text": text}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"Artifactory HTTP {exc.code}: {body}") from exc
+
+
+def _dispatch_tool(name: str, args: dict[str, Any]) -> Any:
+    if name == "artifactory_status":
+        ping = _art_request("/api/system/ping")
+        ver = _art_request("/api/system/version")
+        return {"ping": ping, "version": ver}
+
+    if name == "artifactory_repo":
+        act = args["action"]
+        p = args.get("params", {})
+        if act == "list_repos":
+            q = f"?type={urllib.parse.quote(str(p['type']))}" if "type" in p else ""
+            return {"repositories": _art_request(f"/api/repositories{q}")}
+        if act == "repo_info":
+            key = urllib.parse.quote(str(p["repo_key"]), safe="")
+            return _art_request(f"/api/repositories/{key}")
+        if act == "storage_info":
+            return _art_request("/api/storageinfo")
+        if act == "list_builds":
+            return _art_request("/api/build")
+        if act == "build_info":
+            bname = urllib.parse.quote(str(p["build_name"]), safe="")
+            bnum = urllib.parse.quote(str(p["build_number"]), safe="")
+            return _art_request(f"/api/build/{bname}/{bnum}")
+        raise ValueError(f"Unknown repo action: {act}")
+
+    if name == "artifactory_search":
+        act = args["action"]
+        p = args.get("params", {})
+        if act == "aql":
+            return _art_request("/api/search/aql", method="POST", raw_body=str(p["query"]), content_type="text/plain")
+        if act == "gavc":
+            qs = urllib.parse.urlencode({k: v for k, v in p.items() if k in ("g", "a", "v", "c", "repos")})
+            return _art_request(f"/api/search/gavc?{qs}")
+        if act == "pattern":
+            pat = urllib.parse.quote(str(p["pattern"]), safe="")
+            return _art_request(f"/api/search/pattern?pattern={pat}")
+        if act == "property":
+            qs = urllib.parse.urlencode({k: v for k, v in p.items()})
+            return _art_request(f"/api/search/prop?{qs}")
+        if act == "artifact_stats":
+            repo = str(p["repo_key"]).strip("/")
+            path = str(p["item_path"]).lstrip("/")
+            return _art_request(f"/api/storage/{repo}/{path}?stats")
+        raise ValueError(f"Unknown search action: {act}")
+
+    if name == "artifactory_batch":
+        results = []
+        for idx, step in enumerate(args.get("steps", [])):
+            tname = step.get("tool", "")
+            if tname == "artifactory_batch":
+                raise ValueError("Nested artifactory_batch not allowed")
+            results.append({"step": idx, "tool": tname, "result": _dispatch_tool(tname, step.get("args", {}))})
+        return {"completed": len(results), "results": results}
+
+    raise ValueError(f"Unknown tool: {name}")
+
+
+def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
+    req_id = req.get("id")
+    method = req.get("method")
+    if method == "notifications/initialized":
+        return None
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "prompts": {}, "resources": {}}, "serverInfo": {"name": "artifactory-mcp", "version": "0.1.0"}}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    if method == "prompts/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": [{"name": "storage_audit", "description": "Inspect Artifactory storage usage and repositories", "arguments": []}]}}
+    if method == "resources/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": [{"uri": "artifactory://capabilities", "name": "Artifactory MCP Capabilities", "mimeType": "application/json"}]}}
+    if method == "resources/read":
+        uri = str((req.get("params") or {}).get("uri") or "")
+        if uri == "artifactory://capabilities":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps({"tools": [t["name"] for t in TOOLS]})}]}}
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f"Unknown resource: {uri}"}}
+    if method == "tools/call":
+        params = req.get("params", {})
+        try:
+            res = _dispatch_tool(params.get("name", ""), params.get("arguments", {}))
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2)}]}}
+        except Exception as exc:
+            logger.exception("Tool failed")
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}]}}
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+def main() -> None:
+    logging.basicConfig(stream=sys.stderr, level=getattr(logging, os.environ.get("LOG_LEVEL", "WARNING").upper(), logging.WARNING))
+    for line in sys.stdin:
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            req = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}) + "\n")
+            sys.stdout.flush()
+            continue
+        resp = handle_rpc_request(req)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
