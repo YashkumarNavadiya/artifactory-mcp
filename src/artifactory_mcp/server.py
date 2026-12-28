@@ -8,6 +8,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("artifactory_mcp")
@@ -24,18 +25,32 @@ TOOLS: list[dict[str, Any]] = [
     _tool("artifactory_status", "Check JFrog Artifactory ping and version", {}),
     _tool(
         "artifactory_repo",
-        "Inspect repos & builds: list_repos, repo_info, storage_info, list_builds, build_info",
+        "Repos, builds & artifacts: list_repos, repo_info, storage_info, list_builds, build_info, promote_build, deploy_artifact, copy_move_artifact, delete_artifact, list_users",
         {
-            "action": {"type": "string", "enum": ["list_repos", "repo_info", "storage_info", "list_builds", "build_info"]},
+            "action": {
+                "type": "string",
+                "enum": [
+                    "list_repos",
+                    "repo_info",
+                    "storage_info",
+                    "list_builds",
+                    "build_info",
+                    "promote_build",
+                    "deploy_artifact",
+                    "copy_move_artifact",
+                    "delete_artifact",
+                    "list_users",
+                ],
+            },
             "params": {"type": "object", "default": {}},
         },
         ["action"],
     ),
     _tool(
         "artifactory_search",
-        "Search artifacts: aql, gavc, pattern, property, artifact_stats",
+        "Search & Xray: aql, gavc, pattern, property, artifact_stats, xray_summary",
         {
-            "action": {"type": "string", "enum": ["aql", "gavc", "pattern", "property", "artifact_stats"]},
+            "action": {"type": "string", "enum": ["aql", "gavc", "pattern", "property", "artifact_stats", "xray_summary"]},
             "params": {"type": "object", "default": {}},
         },
         ["action"],
@@ -65,19 +80,19 @@ def _get_config() -> tuple[str, dict[str, str], ssl.SSLContext]:
     return base_url, headers, ctx
 
 
-def _art_request(path: str, method: str = "GET", raw_body: str | None = None, content_type: str = "application/json") -> Any:
+def _art_request(path: str, method: str = "GET", raw_body: bytes | str | None = None, content_type: str = "application/json") -> Any:
     base_url, headers, ctx = _get_config()
     hdrs = dict(headers)
     data = None
     if raw_body is not None:
         hdrs["Content-Type"] = content_type
-        data = raw_body.encode("utf-8")
+        data = raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body
     req = urllib.request.Request(f"{base_url}{path}", data=data, headers=hdrs, method=method)  # nosec B310 - validated http/https scheme
     try:
         with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:  # nosec B310
             text = resp.read().decode("utf-8")
             try:
-                return json.loads(text)
+                return json.loads(text) if text.strip() else {}
             except json.JSONDecodeError:
                 return {"text": text}
     except urllib.error.HTTPError as exc:
@@ -108,6 +123,32 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             bname = urllib.parse.quote(str(p["build_name"]), safe="")
             bnum = urllib.parse.quote(str(p["build_number"]), safe="")
             return _art_request(f"/api/build/{bname}/{bnum}")
+        if act == "promote_build":
+            bname = urllib.parse.quote(str(p["build_name"]), safe="")
+            bnum = urllib.parse.quote(str(p["build_number"]), safe="")
+            payload = {"targetRepo": p["target_repo"], "status": p.get("status", "released"), "copy": bool(p.get("copy", True))}
+            return _art_request(f"/api/build/promote/{bname}/{bnum}", method="POST", raw_body=json.dumps(payload))
+        if act == "deploy_artifact":
+            repo = str(p["repo_key"]).strip("/")
+            target = str(p["target_path"]).lstrip("/")
+            local_file = Path(str(p["local_path"])).expanduser().resolve()
+            if not local_file.is_file():
+                raise FileNotFoundError(f"Local file not found: {local_file}")
+            return _art_request(f"/{repo}/{target}", method="PUT", raw_body=local_file.read_bytes(), content_type="application/octet-stream")
+        if act == "copy_move_artifact":
+            op = "move" if p.get("move") else "copy"
+            src_repo = str(p["src_repo"]).strip("/")
+            src_path = str(p["src_path"]).lstrip("/")
+            to = urllib.parse.quote(str(p["to"]), safe="/")
+            return _art_request(f"/api/{op}/{src_repo}/{src_path}?to={to}", method="POST")
+        if act == "delete_artifact":
+            if not p.get("confirm"):
+                raise ValueError("delete_artifact requires params.confirm=true")
+            repo = str(p["repo_key"]).strip("/")
+            item = str(p["item_path"]).lstrip("/")
+            return _art_request(f"/{repo}/{item}", method="DELETE")
+        if act == "list_users":
+            return {"users": _art_request("/api/security/users")}
         raise ValueError(f"Unknown repo action: {act}")
 
     if name == "artifactory_search":
@@ -128,6 +169,9 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             repo = str(p["repo_key"]).strip("/")
             path = str(p["item_path"]).lstrip("/")
             return _art_request(f"/api/storage/{repo}/{path}?stats")
+        if act == "xray_summary":
+            payload = {"paths": p.get("paths", [])}
+            return _art_request("/xray/api/v1/summary/artifact", method="POST", raw_body=json.dumps(payload))
         raise ValueError(f"Unknown search action: {act}")
 
     if name == "artifactory_batch":
@@ -148,7 +192,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
     if method == "notifications/initialized":
         return None
     if method == "initialize":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "prompts": {}, "resources": {}}, "serverInfo": {"name": "artifactory-mcp", "version": "0.1.0"}}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "prompts": {}, "resources": {}}, "serverInfo": {"name": "artifactory-mcp", "version": "0.2.0"}}}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
     if method == "prompts/list":
