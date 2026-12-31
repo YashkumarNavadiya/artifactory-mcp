@@ -1,5 +1,7 @@
 # artifactory-mcp
 
+[![Artifactory MCP server](https://mcprush.com/badge/artifactory-mcp/card.svg)](https://mcprush.com/to/artifactory-mcp?ref=badge)
+
 [![CI](https://github.com/YashkumarNavadiya/artifactory-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/YashkumarNavadiya/artifactory-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
