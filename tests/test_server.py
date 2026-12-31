@@ -5,7 +5,7 @@ from artifactory_mcp.server import TOOLS, handle_rpc_request
 
 
 def test_artifactory_mocked_rest():
-    assert len(TOOLS) == 4
+    assert len(TOOLS) == 5
     os.environ["ARTIFACTORY_URL"] = "https://artifactory.example.com/artifactory"
     os.environ["ARTIFACTORY_TOKEN"] = "test-token"
 
