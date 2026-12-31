@@ -15,7 +15,27 @@
       "version": "0.2.0",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "ARTIFACTORY_TOKEN",
+          "description": "Configuration value for ARTIFACTORY_TOKEN",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ARTIFACTORY_URL",
+          "description": "Configuration value for ARTIFACTORY_URL",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ARTIFACTORY_VERIFY_SSL",
+          "description": "Configuration value for ARTIFACTORY_VERIFY_SSL",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
     }
   ]
 }

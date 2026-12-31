@@ -14,53 +14,91 @@ from typing import Any
 logger = logging.getLogger("artifactory_mcp")
 
 
-def _tool(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
-    schema: dict[str, Any] = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = required
-    return {"name": name, "description": description, "inputSchema": schema}
-
-
 TOOLS: list[dict[str, Any]] = [
-    _tool("artifactory_status", "Check JFrog Artifactory ping and version", {}),
-    _tool(
-        "artifactory_repo",
-        "Repos, builds & artifacts: list_repos, repo_info, storage_info, list_builds, build_info, promote_build, deploy_artifact, copy_move_artifact, delete_artifact, list_users",
-        {
-            "action": {
-                "type": "string",
-                "enum": [
-                    "list_repos",
-                    "repo_info",
-                    "storage_info",
-                    "list_builds",
-                    "build_info",
-                    "promote_build",
-                    "deploy_artifact",
-                    "copy_move_artifact",
-                    "delete_artifact",
-                    "list_users",
-                ],
+    {
+        "name": "artifactory_status",
+        "description": "Check JFrog Artifactory ping and version",
+        "inputSchema": {
+            "type": "object",
+            "properties": {}
+        }
+    },
+    {
+        "name": "artifactory_repo",
+        "description": "Repos, builds & artifacts: list_repos, repo_info, storage_info, list_builds, build_info, promote_build, deploy_artifact, copy_move_artifact, delete_artifact, list_users",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "list_repos",
+                        "repo_info",
+                        "storage_info",
+                        "list_builds",
+                        "build_info",
+                        "promote_build",
+                        "deploy_artifact",
+                        "copy_move_artifact",
+                        "delete_artifact",
+                        "list_users"
+                    ]
+                },
+                "params": {
+                    "type": "object",
+                    "default": {}
+                }
             },
-            "params": {"type": "object", "default": {}},
-        },
-        ["action"],
-    ),
-    _tool(
-        "artifactory_search",
-        "Search & Xray: aql, gavc, pattern, property, artifact_stats, xray_summary",
-        {
-            "action": {"type": "string", "enum": ["aql", "gavc", "pattern", "property", "artifact_stats", "xray_summary"]},
-            "params": {"type": "object", "default": {}},
-        },
-        ["action"],
-    ),
-    _tool(
-        "artifactory_batch",
-        "Execute multiple artifactory_repo or artifactory_search steps in one MCP call",
-        {"steps": {"type": "array", "items": {"type": "object"}}},
-        ["steps"],
-    ),
+            "required": [
+                "action"
+            ]
+        }
+    },
+    {
+        "name": "artifactory_search",
+        "description": "Search & Xray: aql, gavc, pattern, property, artifact_stats, xray_summary",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "aql",
+                        "gavc",
+                        "pattern",
+                        "property",
+                        "artifact_stats",
+                        "xray_summary"
+                    ]
+                },
+                "params": {
+                    "type": "object",
+                    "default": {}
+                }
+            },
+            "required": [
+                "action"
+            ]
+        }
+    },
+    {
+        "name": "artifactory_batch",
+        "description": "Execute multiple artifactory_repo or artifactory_search steps in one MCP call",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object"
+                    }
+                }
+            },
+            "required": [
+                "steps"
+            ]
+        }
+    }
 ]
 
 
