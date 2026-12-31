@@ -16,5 +16,10 @@ dependencies = []
 [project.scripts]
 artifactory-mcp = "artifactory_mcp.server:main"
 
+[project.urls]
+Homepage = "https://mcprush.com/yashkumarnavadiya/artifactory-mcp"
+Repository = "https://github.com/YashkumarNavadiya/artifactory-mcp"
+Issues = "https://github.com/YashkumarNavadiya/artifactory-mcp/issues"
+
 [tool.setuptools.packages.find]
 where = ["src"]
